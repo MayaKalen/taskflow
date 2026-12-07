@@ -459,6 +459,7 @@ const I={
   carry:svg('<path d="M5 12h14m0 0-5-5m5 5-5 5"/>'),
   play:svg('<path d="M7 4.5v15l13-7.5z"/>',9,true),
   stop:svg('<rect x="6" y="6" width="12" height="12" rx="2"/>',9,true),
+  pip:svg('<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/>',13),
   pause:svg('<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',9,true),
   dots:svg('<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',16,true),
   search:svg('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',13),
@@ -867,6 +868,7 @@ function renderTop(){
     </div>
     <div class="spacer"></div>
     <div class="tracked" title="Time tracked on this day">${I.clock}<b data-dt="${ui.date}"></b></div>
+    ${PIP_OK?`<button class="btn sm pipbtn" data-act="pip" title="Open a small timer that stays on top of your other windows">${I.pip}<span class="hide-sm">Mini timer</span></button>`:''}
     ${window.Cloud?.acctHTML?.()||''}
     <details class="dd more"><summary class="btn icon-btn" title="More" aria-label="More options">${I.dots}</summary>
       <div class="menu">
@@ -1057,7 +1059,7 @@ function renderRunbar(){
     ${ps.length>shown.length?`<div class="rb-more">+${ps.length-shown.length} more paused</div>`:''}</div>`:'';
   document.body.classList.toggle('running',!!(t||ps.length));
   document.body.style.setProperty('--rbh',($('#runbar .runbar')?.offsetHeight||52)+'px');
-  tick();
+  tick();renderPip();
 }
 
 /* ---------- modal ---------- */
@@ -1165,6 +1167,55 @@ function tick(){
 }
 // Live clocks only change while a timer runs; renders call tick() themselves.
 setInterval(()=>{if(!document.hidden&&running())tick()},1000);
+
+/* ---------- mini timer: a small always-on-top window (Document Picture-in-Picture, Chrome/Edge) ---------- */
+const PIP_OK='documentPictureInPicture' in window;
+let pipWin=null;
+const PIP_CSS=`*{box-sizing:border-box}body{margin:0;font:13px/1.3 Poppins,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--panel);color:var(--text);padding:12px 14px;display:flex;flex-direction:column;gap:10px;height:100vh;justify-content:center;user-select:none}
+.tot{display:flex;align-items:baseline;justify-content:space-between;color:var(--muted);font-size:12px}.tot b{font-size:15px;color:var(--text);font-variant-numeric:tabular-nums}
+.row{display:flex;align-items:center;gap:8px}.nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.tm{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}.tm.on{color:var(--accent)}.tm.paused{color:#d97706}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none;animation:p 1.6s infinite}@keyframes p{50%{opacity:.35}}
+.paused .dot{background:#f59e0b;animation:none}
+button{width:34px;height:34px;border-radius:50%;border:1.5px solid var(--line2);background:var(--panel);color:var(--text);display:grid;place-items:center;padding:0;cursor:pointer;flex:none}
+button:hover{border-color:var(--accent);color:var(--accent)}button.main{background:var(--accent);border-color:var(--accent);color:#fff}
+.paused button.main{background:#f59e0b;border-color:#f59e0b}button svg{width:12px;height:12px}
+.empty{color:var(--muted);font-size:12.5px}`;
+function renderPip(){
+  if(!pipWin)return;
+  const t=running()||pausedTasks()[0],ro=ui.ro,on=t&&t.running;
+  pipWin.document.body.innerHTML=`<div class="tot"><span>Tracked today</span><b id="pd"></b></div>
+    ${t?`<div class="row ${on?'on':'paused'}"><span class="dot"></span><span class="nm" title="${esc(t.title)}">${esc(t.title)}</span></div>
+      <div class="row"><span class="tm ${on?'on':'paused'}" id="pt" style="flex:1"></span>${ro?'':`<span class="${on?'on':'paused'}" style="display:flex;gap:6px">
+        <button class="main" data-pip="timer" title="${on?'Pause':'Resume'}">${on?I.pause:I.play}</button><button data-pip="stop" title="Stop">${I.stop}</button></span>`}</div>`
+      :`<div class="empty">No timer running. Press ▶ on a task in TaskFlow to start.</div>`}`;
+  if(t)pipWin.document.body.dataset.id=t.id;
+  tickPip();
+}
+function tickPip(){
+  if(!pipWin)return;const d=pipWin.document,t=byId(d.body.dataset.id||'');
+  const pd=d.getElementById('pd'),pt=d.getElementById('pt');
+  if(pd)pd.textContent=fmtDur(dayTotal(today()));
+  if(pt&&t)pt.textContent=fmtDur(totalTime(t));
+}
+async function openPip(){
+  if(pipWin){pipWin.focus();return}
+  if(!PIP_OK){toast('The mini timer works in Chrome or Edge on a computer');return}
+  try{pipWin=await documentPictureInPicture.requestWindow({width:300,height:150})}catch(e){pipWin=null;toast('Could not open the mini timer');return}
+  const cs=getComputedStyle(document.documentElement),v=n=>cs.getPropertyValue(n);
+  const st=pipWin.document.createElement('style');
+  st.textContent=`:root{${['--panel','--text','--muted','--line2','--accent'].map(n=>n+':'+v(n)).join(';')}}`+PIP_CSS;
+  pipWin.document.head.append(st);pipWin.document.title='TaskFlow';
+  pipWin.document.body.addEventListener('click',e=>{
+    const b=e.target.closest('[data-pip]'),t=b&&byId(pipWin.document.body.dataset.id);if(!t||ui.ro)return;
+    if(b.dataset.pip==='timer')t.running?pauseTimer(t):startTimer(t);else stopTimer(t);
+    commit();
+  });
+  pipWin.addEventListener('pagehide',()=>{pipWin=null});
+  // Runs in the mini window itself, so it keeps ticking while the main window is minimised.
+  pipWin.setInterval(tickPip,1000);
+  renderPip();
+}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
 
 /* ---------- actions ---------- */
@@ -1200,7 +1251,7 @@ function sendRemark(){
   t.comments.push({id:uid(),text:v,at:Date.now()});log(t,'Added a remark');el.value='';ui.sideTab='remarks';commit();$('#remarkInput').focus()
 }
 // Actions a view-only viewer may still use.
-const RO_OK=new Set(['shift','today','pick','pickDate','clearSearch','view','scope','open','export','mClose','sendRemark','delRemark','sideTab','summary','theme']);
+const RO_OK=new Set(['shift','today','pick','pickDate','clearSearch','view','scope','open','export','mClose','sendRemark','delRemark','sideTab','summary','theme','pip']);
 
 const A={
   shift:a=>{ui.date=addDays(ui.date,+a.dataset.n);render()},
@@ -1217,6 +1268,7 @@ const A={
   timerStop:a=>{const t=byId(a.dataset.id);stopTimer(t);commit()},
   carry:async()=>{const list=carryable();if(!await ask(`Move ${list.length} unfinished task(s) from earlier days to ${fmtLong(ui.date)}?`,{title:'Carry over tasks',ok:'Move tasks'}))return;
     list.forEach(t=>{log(t,`Carried over from ${fmtShort(t.date)} to ${fmtShort(ui.date)}`);t.date=ui.date});commit();toast(`Carried over ${list.length} task(s)`)},
+  pip:()=>openPip(),
   install:async()=>{const p=installPrompt;if(!p)return;installPrompt=null;await p.prompt();render()},
   export:()=>{const b=new Blob([JSON.stringify(db,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`taskflow-backup-${today()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)},
   import:()=>$('#importFile').click(),
